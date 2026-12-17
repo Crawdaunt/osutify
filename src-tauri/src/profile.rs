@@ -46,8 +46,12 @@ pub fn normalize_user_key(input: &str) -> Result<String, String> {
     let lower = trimmed.to_ascii_lowercase();
     let stripped = if lower.starts_with("https://osu.ppy.sh/users/") {
         &trimmed["https://osu.ppy.sh/users/".len()..]
+    } else if lower.starts_with("http://osu.ppy.sh/users/") {
+        &trimmed["http://osu.ppy.sh/users/".len()..]
     } else if lower.starts_with("https://osu.ppy.sh/u/") {
         &trimmed["https://osu.ppy.sh/u/".len()..]
+    } else if lower.starts_with("http://osu.ppy.sh/u/") {
+        &trimmed["http://osu.ppy.sh/u/".len()..]
     } else {
         trimmed
     };
@@ -111,7 +115,9 @@ pub fn parse_profile_html(html: &str) -> Result<(i64, String, String, Option<Str
         let banner = user
             .get("cover_url")
             .and_then(|v| v.as_str())
-            .filter(|u| u.starts_with("https://assets.ppy.sh/"))
+            .filter(|u| {
+                u.starts_with("https://assets.ppy.sh/") || u.starts_with("https://osu.ppy.sh/")
+            })
             .map(|s| s.to_string());
         return Ok((id, username.to_string(), avatar, banner));
     }

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{AppHandle, Listener, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::{oneshot, watch};
 
 pub struct IdentityManager {
@@ -61,8 +61,15 @@ impl IdentityManager {
                     let _ = w.unminimize();
                     let _ = w.show();
                     let _ = w.set_focus();
+                    json!({ "resumed": true })
+                } else {
+                    if let Ok(mut g) = self.cancel_tx.lock() {
+                        if let Some(tx) = g.take() {
+                            let _ = tx.send(true);
+                        }
+                    }
+                    json!({ "error": "missing" })
                 }
-                Value::Null
             }
             "info" => {
                 let acc = self.account.lock().ok().and_then(|g| g.clone());
@@ -105,6 +112,13 @@ impl IdentityManager {
                     .ok()
                     .map(|g| g.is_some())
                     .unwrap_or(false);
+                if action == "site" && app.get_webview_window("osu-login").is_none() {
+                    if let Ok(mut g) = self.cancel_tx.lock() {
+                        if let Some(tx) = g.take() {
+                            let _ = tx.send(true);
+                        }
+                    }
+                }
                 let has_pending = self
                     .cancel_tx
                     .lock()
@@ -194,76 +208,189 @@ impl IdentityManager {
     }
 }
 
+pub fn extract_verified_user_payload(raw: &str) -> Option<(i64, String)> {
+    let json_str = if let Some(rest) = raw.strip_prefix("__OSUWAVE_AUTH__:") {
+        std::borrow::Cow::Borrowed(rest)
+    } else if let Some(encoded) = raw
+        .strip_prefix("#osuwave_verified=")
+        .or_else(|| raw.strip_prefix("osuwave_verified="))
+    {
+        std::borrow::Cow::Owned(
+            percent_encoding::percent_decode_str(encoded)
+                .decode_utf8()
+                .ok()?
+                .into_owned(),
+        )
+    } else {
+        return None;
+    };
+
+    let val = serde_json::from_str::<Value>(&json_str).ok()?;
+    let id = val.get("id").and_then(|v| v.as_i64())?;
+    let name = val.get("username").and_then(|v| v.as_str())?.trim();
+    if id <= 0 || name.is_empty() {
+        return None;
+    }
+    Some((id, name.to_string()))
+}
+
+fn finish_site_login(
+    cell: &Mutex<Option<oneshot::Sender<Result<(i64, String), String>>>>,
+    result: Result<(i64, String), String>,
+) {
+    if let Ok(mut g) = cell.lock() {
+        if let Some(sender) = g.take() {
+            let _ = sender.send(result);
+        }
+    }
+}
+
 async fn site_login_window(
     app: &AppHandle,
     mut cancel_rx: watch::Receiver<bool>,
 ) -> Result<(i64, String), String> {
-    let temp_session = tempfile::Builder::new()
-        .prefix("osu-wave-login-")
-        .tempdir()
-        .map_err(|_| "failed".to_string())?;
-    let data_dir = temp_session.path().to_path_buf();
+    if let Some(existing) = app.get_webview_window("osu-login") {
+        let _ = existing.destroy();
+    }
 
     let (done_tx, done_rx) = oneshot::channel::<Result<(i64, String), String>>();
     let done_tx_cell = std::sync::Arc::new(Mutex::new(Some(done_tx)));
 
     let probe_script = r#"
       (function(){
-        if (location.origin !== 'https://osu.ppy.sh') return;
-        function checkDoc(html) {
-          const m = html.match(/<script\b[^>]*\sid\s*=\s*["']json-current-user["'][^>]*>([\s\S]*?)<\/script>/i);
+        if (window.top !== window || location.origin !== 'https://osu.ppy.sh') return;
+        let sent = false;
+        let timer = null;
+        let loginPrompted = false;
+
+        function notifyUser(u) {
+          if (sent) return true;
+          if (!u || !Number.isSafeInteger(u.id) || u.id <= 0 || typeof u.username !== 'string' || !u.username.trim()) {
+            return false;
+          }
+          sent = true;
+          if (timer) {
+            clearInterval(timer);
+            timer = null;
+          }
+          const payload = JSON.stringify({ id: u.id, username: u.username.trim() });
+          document.title = '__OSUWAVE_AUTH__:' + payload;
+          location.hash = '#osuwave_verified=' + encodeURIComponent(payload);
+          return true;
+        }
+
+        function checkDom() {
+          if (sent) return true;
+          const el = document.getElementById('json-current-user');
+          if (!el || !el.textContent) return false;
+          try {
+            return notifyUser(JSON.parse(el.textContent));
+          } catch {
+            return false;
+          }
+        }
+
+        function checkHtml(html) {
+          if (sent || typeof html !== 'string') return false;
+          const m = html.match(/<script\b[^>]*\bid\s*=\s*["']json-current-user["'][^>]*>([\s\S]*?)<\/script>/i);
           if (!m) return false;
           try {
-            const u = JSON.parse(m[1]);
-            if (Number.isSafeInteger(u?.id) && u.id > 0 && typeof u.username === 'string' && u.username.trim()) {
-              location.hash = '#osuwave_verified=' + encodeURIComponent(JSON.stringify({ id: u.id, username: u.username }));
-              return true;
-            }
-          } catch {}
-          return false;
+            return notifyUser(JSON.parse(m[1]));
+          } catch {
+            return false;
+          }
         }
-        window.addEventListener('DOMContentLoaded', () => {
-          document.querySelector('.js-user-login--menu')?.click();
-          if (checkDoc(document.documentElement.outerHTML)) return;
-          setInterval(async () => {
+
+        function maybeOpenLogin() {
+          if (sent || loginPrompted) return;
+          if (checkDom()) return;
+          if (document.querySelector('.login-box--visible, form[action*="/session"]')) {
+            loginPrompted = true;
+            return;
+          }
+          const btn = document.querySelector('.js-user-login--menu');
+          if (btn) {
+            loginPrompted = true;
+            btn.click();
+          }
+        }
+
+        function start() {
+          if (checkDom()) return;
+          setTimeout(maybeOpenLogin, 350);
+          timer = setInterval(async () => {
+            if (sent) return;
+            if (checkDom()) return;
             try {
-              const r = await fetch('https://osu.ppy.sh/', { credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
-              if (r.status === 200 && !r.redirected) checkDoc(await r.text());
+              const r = await fetch('https://osu.ppy.sh/', {
+                credentials: 'same-origin',
+                cache: 'no-store',
+                redirect: 'follow',
+              });
+              if (r.ok && r.url && r.url.startsWith('https://osu.ppy.sh/')) {
+                checkHtml(await r.text());
+              }
             } catch {}
-          }, 1800);
-        });
+          }, 1500);
+        }
+
+        if (document.readyState === 'complete') {
+          start();
+        } else {
+          window.addEventListener('load', start, { once: true });
+          window.addEventListener('DOMContentLoaded', () => { checkDom(); }, { once: true });
+        }
       })();
     "#;
 
+    let tx_for_title = std::sync::Arc::clone(&done_tx_cell);
     let tx_for_nav = std::sync::Arc::clone(&done_tx_cell);
     let url = url::Url::parse("https://osu.ppy.sh/").unwrap();
     let win = WebviewWindowBuilder::new(app, "osu-login", WebviewUrl::External(url))
         .title("https://osu.ppy.sh")
         .inner_size(1020.0, 770.0)
-        .data_directory(data_dir)
+        .incognito(true)
         .initialization_script(probe_script)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .on_document_title_changed(move |_win, title| {
+            if let Some((id, name)) = extract_verified_user_payload(&title) {
+                finish_site_login(&tx_for_title, Ok((id, name)));
+            }
+        })
+        .on_page_load(|win, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+                && payload.url().origin().ascii_serialization() == "https://osu.ppy.sh"
+            {
+                let _ = win.eval(
+                    r#"(function(){
+                        const el = document.getElementById('json-current-user');
+                        if (!el || !el.textContent) return;
+                        try {
+                          const u = JSON.parse(el.textContent);
+                          if (Number.isSafeInteger(u?.id) && u.id > 0 && typeof u.username === 'string' && u.username.trim()) {
+                            document.title = '__OSUWAVE_AUTH__:' + JSON.stringify({ id: u.id, username: u.username.trim() });
+                          }
+                        } catch {}
+                    })();"#,
+                );
+            }
+        })
         .on_navigation(move |nav_url| {
-            let is_official = nav_url.origin().ascii_serialization() == "https://osu.ppy.sh";
-            if !is_official {
+            let origin = nav_url.origin().ascii_serialization();
+            let allowed_frame = origin == "https://osu.ppy.sh"
+                || nav_url.as_str() == "about:blank"
+                || origin == "https://challenges.cloudflare.com"
+                || origin == "https://hcaptcha.com"
+                || origin == "https://newassets.hcaptcha.com";
+            if !allowed_frame {
                 return false;
             }
-            if let Some(frag) = nav_url.fragment() {
-                if let Some(encoded) = frag.strip_prefix("osuwave_verified=") {
-                    if let Ok(decoded) = percent_encoding::percent_decode_str(encoded).decode_utf8()
-                    {
-                        if let Ok(val) = serde_json::from_str::<Value>(&decoded) {
-                            if let (Some(id), Some(name)) = (
-                                val.get("id").and_then(|v| v.as_i64()),
-                                val.get("username").and_then(|v| v.as_str()),
-                            ) {
-                                if let Ok(mut g) = tx_for_nav.lock() {
-                                    if let Some(sender) = g.take() {
-                                        let _ = sender.send(Ok((id, name.to_string())));
-                                    }
-                                }
-                                return false;
-                            }
-                        }
+            if origin == "https://osu.ppy.sh" {
+                if let Some(frag) = nav_url.fragment() {
+                    let full_frag = format!("#{frag}");
+                    if let Some((id, name)) = extract_verified_user_payload(&full_frag) {
+                        finish_site_login(&tx_for_nav, Ok((id, name)));
+                        return false;
                     }
                 }
             }
@@ -273,11 +400,12 @@ async fn site_login_window(
         .map_err(|_| "failed".to_string())?;
 
     let tx_for_close = std::sync::Arc::clone(&done_tx_cell);
-    let _id = win.listen("tauri://destroyed", move |_| {
-        if let Ok(mut g) = tx_for_close.lock() {
-            if let Some(sender) = g.take() {
-                let _ = sender.send(Err("cancelled".to_string()));
-            }
+    win.on_window_event(move |event| {
+        if matches!(
+            event,
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+        ) {
+            finish_site_login(&tx_for_close, Err("cancelled".to_string()));
         }
     });
 
@@ -286,8 +414,8 @@ async fn site_login_window(
         r = done_rx => r.unwrap_or_else(|_| Err("cancelled".to_string())),
     };
 
-    let _ = win.close();
-    drop(temp_session);
+    let _ = win.clear_all_browsing_data();
+    let _ = win.destroy();
     result
 }
 

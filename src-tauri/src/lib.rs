@@ -2434,6 +2434,47 @@ mod tests {
     }
 
     #[test]
+    fn test_site_login_payload_and_profile_cover_urls() {
+        use crate::identity::extract_verified_user_payload;
+
+        assert_eq!(
+            extract_verified_user_payload(r#"__OSUWAVE_AUTH__:{"id":2,"username":"peppy"}"#),
+            Some((2, "peppy".to_string()))
+        );
+        assert_eq!(
+            extract_verified_user_payload(
+                "#osuwave_verified=%7B%22id%22%3A42%2C%22username%22%3A%22Cookiezi%22%7D"
+            ),
+            Some((42, "Cookiezi".to_string()))
+        );
+        assert_eq!(
+            extract_verified_user_payload(r#"__OSUWAVE_AUTH__:{"id":0,"username":"bad"}"#),
+            None
+        );
+        assert_eq!(
+            extract_verified_user_payload(r#"__OSUWAVE_AUTH__:{"id":5,"username":"   "}"#),
+            None
+        );
+        assert_eq!(extract_verified_user_payload("https://osu.ppy.sh"), None);
+
+        assert_eq!(
+            normalize_user_key("http://osu.ppy.sh/users/2/osu").unwrap(),
+            "2"
+        );
+        assert_eq!(
+            normalize_user_key("http://osu.ppy.sh/u/peppy").unwrap(),
+            "peppy"
+        );
+
+        let default_banner_html = r#"<div data-initial-data="{&quot;user&quot;:{&quot;id&quot;:2,&quot;username&quot;:&quot;peppy&quot;,&quot;avatar_url&quot;:&quot;https://a.ppy.sh/2&quot;,&quot;cover_url&quot;:&quot;https://osu.ppy.sh/images/headers/profile-covers/c1.jpg&quot;}}"></div>"#;
+        let (_, _, _, banner) = parse_profile_html(default_banner_html).unwrap();
+        assert_eq!(
+            banner.as_deref(),
+            Some("https://osu.ppy.sh/images/headers/profile-covers/c1.jpg")
+        );
+    }
+
+    #[test]
     #[ignore]
     fn test_real_local_osu_libraries_if_present() {
         let roots = default_osu_roots();

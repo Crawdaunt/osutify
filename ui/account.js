@@ -86,7 +86,11 @@ const account=(()=>{
     refresh(false)
   }
   async function signIn(){
-    if(loggingIn)return identity('resume')
+    if(loggingIn){
+      const resumed=await identity('resume')
+      if(!resumed?.error)return
+      loggingIn=false
+    }
     loggingIn=true
     if(local())render(true)
     const result=await identity('site')
