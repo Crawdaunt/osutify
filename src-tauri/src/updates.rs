@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
 
-const RELEASE_ENDPOINT: &str = "https://api.github.com/repos/tohrumeow/osu-wave/releases/latest";
+const RELEASE_ENDPOINT: &str = "https://api.github.com/repos/Crawdaunt/osutify/releases/latest";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateCheckResult {

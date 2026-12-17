@@ -1,6 +1,5 @@
 # Rust / Cargo build outputs
 /target/
-/dist/
 **/*.rs.bk
 
 # Tauri auto-generated schemas

@@ -830,7 +830,7 @@ async fn cmd_updates(app: AppHandle, action: String) -> Result<Value, String> {
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
         "open" => {
-            let _ = open::that("https://github.com/tohrumeow/osu-wave/releases/latest");
+            let _ = open::that("https://github.com/Crawdaunt/osutify/releases/latest");
             Ok(Value::Bool(true))
         }
         _ => Ok(Value::Null),
