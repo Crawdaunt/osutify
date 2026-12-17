@@ -1,0 +1,12 @@
+# Rust / Cargo build outputs
+/target/
+/dist/
+**/*.rs.bk
+
+# Tauri auto-generated schemas
+/src-tauri/gen/
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+*.log

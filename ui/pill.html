@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' http://127.0.0.1:* ipc: http://ipc.localhost https://ipc.localhost; img-src 'self' http://127.0.0.1:* wmedia: http://wmedia.localhost https://wmedia.localhost file: https://assets.ppy.sh; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'">
+  <title>osu!wave</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="pill-bridge.js"></script>
+  <script defer src="i18n.js"></script>
+  <script defer src="icons.js"></script>
+  <script defer src="pill.js"></script>
+</head>
+<body>
+<div id="pill">
+  <img id="barGlow" alt="" aria-hidden="true">
+  <button id="barReturn" data-win="full" aria-label="Открыть библиотеку"><img id="barCover" alt=""></button>
+  <button id="barMini" data-win="mini" title="Мини-плеер" aria-label="Открыть мини-плеер">
+    <i></i><i></i><i></i><i></i><i></i>
+  </button>
+  <div id="barMedia">
+    <button id="barPrev" data-icon="prev" title="Предыдущий"></button>
+    <button id="barPlay" data-icon="play" title="Играть / пауза"></button>
+    <button id="barNext" data-icon="next" title="Следующий"></button>
+  </div>
+  <input id="barLevel" type="range" min="0" max="100" aria-label="Громкость" hidden>
+  <button id="barSound" data-icon="volume" aria-controls="barLevel" aria-expanded="false" title="Громкость"></button>
+</div>
+</body>
+</html>
