@@ -1,2 +1,2 @@
 # osutify
-idk bruh
+vibecoded osu music player typeshit
